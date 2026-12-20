@@ -179,9 +179,9 @@ Manifest policy:
   case fixtures and `verify_tests` locally, so never sweep a pack you have not
   verified and trusted.
 - The verification skills from milestone #4
-  ([benchmark-checklist](../skills/benchmark-checklist/SKILL.md),
-  [principle-explain-the-number](../skills/principle-explain-the-number/SKILL.md),
-  [correct](../skills/correct/SKILL.md), #301 to #303) apply when you read a
+  ([benchmark-checklist](https://github.com/iap/pstack-hermes/blob/master/skills/benchmark-checklist/SKILL.md),
+  [principle-explain-the-number](https://github.com/iap/pstack-hermes/blob/master/skills/principle-explain-the-number/SKILL.md),
+  [correct](https://github.com/iap/pstack-hermes/blob/master/skills/correct/SKILL.md), #301 to #303) apply when you read a
   pack result.
 
 ## Reading a sweep
