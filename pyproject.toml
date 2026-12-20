@@ -1,0 +1,9 @@
+[project]
+name = "pstack-hermes-eval"
+version = "0.1.0"
+description = "Eval harness and behavioral packs for iap/pstack-hermes"
+requires-python = ">=3.11"
+
+[tool.pytest.ini_options]
+testpaths = ["tools/tests"]
+addopts = "--basetemp=.pytest-tmp"
