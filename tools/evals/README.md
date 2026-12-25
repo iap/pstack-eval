@@ -6,7 +6,7 @@ Goal: measure whether the pstack **method** works, not just that files parse.
 
 1. **Deterministic suite** (this repository): `pytest -q` over `tools/tests`.
    The plugin's own gates (`validate.py`, bans/scanner, `check_docs`, bun locks)
-   live in [iap/pstack-hermes](https://github.com/iap/pstack-hermes).
+   live in [iap/pstack](https://github.com/iap/pstack).
 2. **Behavioral golden tasks** (this directory): fixed prompts per skill,
    rubric-scored `hermes -z` runs in an isolated `HERMES_HOME`.
    Weekly/manual only — cost and latency make per-PR gating wrong.
