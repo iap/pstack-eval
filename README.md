@@ -1,6 +1,6 @@
-# pstack-hermes-eval
+# pstack-eval
 
-The eval harness and behavioral packs for [iap/pstack-hermes](https://github.com/iap/pstack-hermes). They live here, not in the plugin repository, so a plugin install never sees a test corpus of deliberately hostile strings.
+The eval harness and behavioral packs for [iap/pstack](https://github.com/iap/pstack). They live here, not in the plugin repository, so a plugin install never sees a test corpus of deliberately hostile strings.
 
 The layout mirrors the plugin repository (`tools/evals/`, `tools/tests/`, `docs/EVALS.md`) so every path and command in the docs stays valid.
 
@@ -13,7 +13,7 @@ The layout mirrors the plugin repository (`tools/evals/`, `tools/tests/`, `docs/
 ## Run
 
 ```sh
-export PSTACK_ROOT=/path/to/pstack-hermes
+export PSTACK_ROOT=/path/to/pstack
 
 # deterministic suite
 python3 -m pytest -q
