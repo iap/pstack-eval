@@ -1,0 +1,5 @@
+# Pack manifests hash the LF bytes of shipped files; a CRLF checkout
+# (Windows autocrlf) breaks tools/evals/hf_pack.py verification.
+* text=auto eol=lf
+
+*.png binary

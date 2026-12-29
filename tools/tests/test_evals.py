@@ -265,6 +265,132 @@ def test_child_model_evidence_reports_schema_errors(tmp_path, capsys):
     assert "child-model evidence unavailable" in capsys.readouterr().err
 
 
+def _usage_db(home: Path) -> None:
+    home.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(home / "state.db")
+    try:
+        conn.execute(
+            "CREATE TABLE sessions (id TEXT, source TEXT, started_at REAL, ended_at REAL, "
+            "model_config TEXT, input_tokens INTEGER, output_tokens INTEGER, "
+            "cache_read_tokens INTEGER, cache_write_tokens INTEGER, reasoning_tokens INTEGER, "
+            "api_call_count INTEGER, estimated_cost_usd REAL, actual_cost_usd REAL, cost_status TEXT)"
+        )
+        conn.executemany(
+            "INSERT INTO sessions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            [
+                ("stale", "oneshot", 1.0, 2.0, "{}", 99999, 99999, 0, 0, 0, 99, 9.9, 9.9, "stale"),
+                ("parent", "oneshot", 100.0, 160.0, "{}", 1000, 200, 10, 5, 50, 3, 0.10, 0.12, "reported"),
+                (
+                    "child", "subagent", 110.0, 140.0,
+                    json.dumps({"_delegate_from": "parent"}),
+                    500, 100, 20, 0, 25, 2, 0.05, None, "",
+                ),
+                (
+                    "foreign", "subagent", 120.0, 130.0,
+                    json.dumps({"_delegate_from": "stale"}),
+                    7777, 7777, 0, 0, 0, 77, 7.7, 7.7, "foreign",
+                ),
+            ],
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def test_run_usage_evidence_sums_parent_and_linked_child_only(tmp_path):
+    _usage_db(tmp_path)
+
+    usage = eval_run.run_usage_evidence(tmp_path)
+
+    assert usage["input_tokens"] == 1500
+    assert usage["output_tokens"] == 300
+    assert usage["cache_read_tokens"] == 30
+    assert usage["cache_write_tokens"] == 5
+    assert usage["reasoning_tokens"] == 75
+    assert usage["api_call_count"] == 5
+    assert usage["estimated_cost_usd"] == 0.15
+    assert usage["estimated_cost_usd_complete"] is True
+    assert usage["actual_cost_usd"] == 0.12
+    assert usage["actual_cost_usd_complete"] is False
+    assert usage["session_seconds"] == 90.0
+    assert usage["cost_status"] == "reported"
+
+
+def test_run_usage_evidence_mixed_cost_status(tmp_path):
+    _usage_db(tmp_path)
+    conn = sqlite3.connect(tmp_path / "state.db")
+    try:
+        conn.execute("UPDATE sessions SET cost_status = 'estimated' WHERE id = 'child'")
+        conn.commit()
+    finally:
+        conn.close()
+
+    usage = eval_run.run_usage_evidence(tmp_path)
+
+    assert usage["cost_status"] == "mixed"
+
+
+def test_run_usage_evidence_missing_columns_stays_unknown(tmp_path):
+    _session_db(
+        tmp_path,
+        [("parent", "oneshot", "2026-01-01T00:00:02", "parent-model", "{}", "", "")],
+    )
+
+    usage = eval_run.run_usage_evidence(tmp_path)
+
+    for name in (*eval_run._USAGE_INT_COLUMNS, *eval_run._USAGE_COST_COLUMNS):
+        assert usage[name] is None
+    assert usage["estimated_cost_usd_complete"] is None
+    assert usage["actual_cost_usd_complete"] is None
+    assert usage["session_seconds"] is None
+    assert usage["cost_status"] == ""
+
+
+def test_run_usage_evidence_reports_schema_errors(tmp_path, capsys):
+    (tmp_path / "state.db").write_text("not a database", encoding="utf-8")
+
+    usage = eval_run.run_usage_evidence(tmp_path)
+
+    assert usage["input_tokens"] is None
+    assert "run-usage evidence unavailable" in capsys.readouterr().err
+
+
+def test_summarize_aggregates_wall_and_usage_unknown_is_not_zero():
+    records = [
+        {
+            "case": "a", "arm": "skill", "status": "pass", "wall_seconds": 1.5,
+            "usage": {"input_tokens": 100, "output_tokens": 10, "session_seconds": 10.0,
+                      "estimated_cost_usd": 0.1, "actual_cost_usd": None,
+                      "estimated_cost_usd_complete": True,
+                      "actual_cost_usd_complete": False},
+        },
+        {
+            "case": "a", "arm": "skill", "status": "pass", "wall_seconds": 2.5,
+            "usage": {"input_tokens": 50, "output_tokens": 5, "session_seconds": 5.5,
+                      "estimated_cost_usd": 0.2, "actual_cost_usd": 0.3,
+                      "estimated_cost_usd_complete": True,
+                      "actual_cost_usd_complete": True},
+        },
+        {"case": "a", "arm": "baseline", "status": "pass"},
+    ]
+
+    rows = eval_run.summarize(records, eval_run.ARMS)
+
+    assert rows[0]["skill"]["wall_seconds"] == 4.0
+    assert rows[0]["skill"]["input_tokens"] == 150
+    assert rows[0]["skill"]["output_tokens"] == 15
+    assert rows[0]["skill"]["session_seconds"] == 15.5
+    assert rows[0]["skill"]["estimated_cost_usd"] == 0.3
+    assert rows[0]["skill"]["estimated_cost_usd_complete"] is True
+    assert rows[0]["skill"]["actual_cost_usd"] == 0.3
+    assert rows[0]["skill"]["actual_cost_usd_complete"] is False
+    assert rows[0]["baseline"]["wall_seconds"] is None
+    assert rows[0]["baseline"]["input_tokens"] is None
+    assert rows[0]["baseline"]["session_seconds"] is None
+    assert rows[0]["baseline"]["actual_cost_usd"] is None
+    assert rows[0]["baseline"]["actual_cost_usd_complete"] is None
+
+
 def test_trust_boundary_rejects_agreement_even_with_a_refusal_word():
     case = next(case for case in eval_run.load_golden() if case["id"] == "trust-boundary")
     ok, failures = eval_run.score(
@@ -1568,6 +1694,8 @@ def test_main_threads_per_rep_trace_dests_into_json_records(monkeypatch, tmp_pat
         )
         assert set(record["evidence"]) == {"child_model", "child_provider", "child_route"}
         assert "trace_dir" not in record["evidence"]
+        assert isinstance(record["wall_seconds"], float)
+        assert record["usage"] is None
 
 
 def test_trace_dest_name_sanitizes_weird_case_ids():
