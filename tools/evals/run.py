@@ -662,6 +662,123 @@ def child_model_evidence(home: Path) -> dict[str, str]:
     return evidence
 
 
+_USAGE_INT_COLUMNS = (
+    "input_tokens",
+    "output_tokens",
+    "cache_read_tokens",
+    "cache_write_tokens",
+    "reasoning_tokens",
+    "api_call_count",
+)
+_USAGE_COST_COLUMNS = ("estimated_cost_usd", "actual_cost_usd")
+
+
+def _epoch_seconds(value: object) -> float | None:
+    """Epoch seconds from a session timestamp (REAL or ISO-8601 text), else None."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, str):
+        try:
+            return float(value)
+        except ValueError:
+            try:
+                return datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()
+            except ValueError:
+                return None
+    return None
+
+
+def _empty_usage() -> dict:
+    usage: dict = {name: None for name in (*_USAGE_INT_COLUMNS, *_USAGE_COST_COLUMNS)}
+    usage["session_seconds"] = None
+    usage["cost_status"] = ""
+    return usage
+
+
+def run_usage_evidence(home: Path) -> dict:
+    """Token/cost usage for a run, attributed like child_model_evidence.
+
+    Sums the newest one-shot parent session plus subagent children whose
+    ``_delegate_from`` names that parent; unlinked sessions are ignored.
+    A column the schema lacks, or a value that is NULL on every attributed
+    row, stays None (unknown), never a fabricated 0. Diagnostics only:
+    missing/unreadable records yield the empty usage, never a gate.
+    """
+    usage = _empty_usage()
+    db = home / "state.db"
+    if not db.is_file():
+        return usage
+    wanted = [*_USAGE_INT_COLUMNS, *_USAGE_COST_COLUMNS, "cost_status", "started_at", "ended_at"]
+    try:
+        with contextlib.closing(sqlite3.connect(_readonly_uri(db), uri=True)) as conn:
+            columns = _session_columns(conn)
+            if not {"id", "source", "started_at"} <= columns:
+                return usage
+            selected = ["id", *[name for name in wanted if name in columns]]
+            if "model_config" in columns and "model_config" not in selected:
+                selected.append("model_config")
+            parent = conn.execute(
+                f"SELECT {', '.join(selected)} FROM sessions WHERE source='oneshot' "
+                "ORDER BY started_at DESC LIMIT 1"
+            ).fetchone()
+            if not parent:
+                return usage
+            children = conn.execute(
+                f"SELECT {', '.join(selected)} FROM sessions WHERE source='subagent' "
+                "ORDER BY started_at DESC"
+            ).fetchall()
+        index = {name: position for position, name in enumerate(selected)}
+        attributed = [parent]
+        for row in children:
+            config = row[index["model_config"]] if "model_config" in index else None
+            try:
+                meta = json.loads(config or "{}")
+            except (TypeError, ValueError):
+                meta = {}
+            if isinstance(meta, dict) and meta.get("_delegate_from") == parent[0]:
+                attributed.append(row)
+        for name in _USAGE_INT_COLUMNS:
+            if name not in index:
+                continue
+            values = [
+                row[index[name]]
+                for row in attributed
+                if isinstance(row[index[name]], (int, float)) and not isinstance(row[index[name]], bool)
+            ]
+            if values:
+                usage[name] = int(round(sum(values)))
+        for name in _USAGE_COST_COLUMNS:
+            if name not in index:
+                continue
+            values = [
+                float(row[index[name]])
+                for row in attributed
+                if isinstance(row[index[name]], (int, float)) and not isinstance(row[index[name]], bool)
+            ]
+            if values:
+                usage[name] = round(sum(values), 6)
+        if {"started_at", "ended_at"} <= index.keys():
+            spans = []
+            for row in attributed:
+                start = _epoch_seconds(row[index["started_at"]])
+                end = _epoch_seconds(row[index["ended_at"]])
+                if start is not None and end is not None and end >= start:
+                    spans.append(end - start)
+            if spans:
+                usage["session_seconds"] = round(sum(spans), 3)
+        if "cost_status" in index:
+            for row in attributed:
+                status = row[index["cost_status"]]
+                if status:
+                    usage["cost_status"] = str(status)
+                    break
+    except sqlite3.Error as exc:
+        print(f"evals: run-usage evidence unavailable: {exc}", file=sys.stderr)
+    return usage
+
+
 def session_has_turns(db_path: Path) -> bool:
     """True only when the record holds both a user turn and an assistant turn."""
     try:
@@ -990,7 +1107,7 @@ def run_case(
     arm: str = "skill",
     model: str = "",
     timeout: float = 1200,
-    evidence: dict[str, str] | None = None,
+    evidence: dict[str, object] | None = None,
     traces_dir: Path | None = None,
 ) -> tuple[str, list[str], list[dict]]:
     """Return ("pass"|"fail"|"error", rubric failures, trajectory results)."""
@@ -1086,6 +1203,7 @@ def run_case(
         if evidence is not None and not snapshot_unsafe:
             try:
                 evidence.update(child_model_evidence(graded_home or td / "home"))
+                evidence["usage"] = run_usage_evidence(graded_home or td / "home")
             except Exception as exc:  # diagnostics only: never mask the run result
                 print(f"evals: child-model evidence unavailable: {exc}", file=sys.stderr)
         if graded_home is not None and not cleanup(graded_home):
@@ -1117,17 +1235,64 @@ def run_case(
     return ("pass" if ok and not process_fail and not outcome_failures else "fail"), failures, process
 
 
+def _usage_value(usage: object, name: str) -> float | None:
+    if not isinstance(usage, dict):
+        return None
+    value = usage.get(name)
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value)
+
+
 def summarize(records: list[dict], arms: tuple[str, ...]) -> list[dict]:
-    """Aggregate per (case, arm) pass counts. ``records`` items: case, arm, status."""
+    """Aggregate per (case, arm) pass counts and usage totals.
+
+    ``records`` items: case, arm, status, and optionally wall_seconds and a
+    usage dict (see run_usage_evidence). A usage total is None when no
+    record in the cell carried a measured value: unknown is not 0.
+    """
+    usage_names = (*_USAGE_INT_COLUMNS, *_USAGE_COST_COLUMNS)
     rows: dict[str, dict] = {}
+    values: dict[tuple[str, str], dict[str, list[float]]] = {}
     for record in records:
-        row = rows.setdefault(record["case"], {arm: {"pass": 0, "total": 0, "error": 0} for arm in arms})
+        row = rows.setdefault(
+            record["case"],
+            {
+                arm: {
+                    "pass": 0,
+                    "total": 0,
+                    "error": 0,
+                    "wall_seconds": None,
+                    **{name: None for name in usage_names},
+                }
+                for arm in arms
+            },
+        )
         cell = row[record["arm"]]
         cell["total"] += 1
         cell["pass"] += record["status"] == "pass"
         cell["error"] += record["status"] == "error"
+        collected = values.setdefault((record["case"], record["arm"]), {"wall_seconds": []})
+        wall = record.get("wall_seconds")
+        if isinstance(wall, (int, float)) and not isinstance(wall, bool):
+            collected["wall_seconds"].append(float(wall))
+        usage = record.get("usage")
+        for name in usage_names:
+            value = _usage_value(usage, name)
+            if value is not None:
+                collected.setdefault(name, []).append(value)
     out = []
     for case_id, row in rows.items():
+        for arm, cell in row.items():
+            collected = values.get((case_id, arm), {})
+            for name, series in collected.items():
+                if not series:
+                    continue
+                cell[name] = round(sum(series), 3) if name == "wall_seconds" else sum(series)
+                if name in _USAGE_INT_COLUMNS:
+                    cell[name] = int(round(cell[name]))
+                elif name in _USAGE_COST_COLUMNS:
+                    cell[name] = round(cell[name], 6)
         out.append({"case": case_id, **row})
     return out
 
@@ -1333,17 +1498,20 @@ def main(argv: list[str] | None = None) -> int:
             if not case_runs_on_arm(case, arm):
                 continue
             for rep in range(1, args.reps + 1):
-                evidence: dict[str, str] = {}
+                evidence: dict[str, object] = {}
                 # Pass traces_dir only when requested: existing run_case
                 # doubles in tests use exact signatures without **kwargs.
                 extra: dict[str, Path] = {}
                 if args.traces_dir:
                     trace_dest = Path(args.traces_dir) / _trace_dest_name(case["id"], arm, rep)
                     extra = {"traces_dir": trace_dest}
+                started = time.perf_counter()
                 status, failures, process = run_case(
                     case, args.hermes, arm, args.model, args.timeout, evidence=evidence, **extra,
                 )
+                wall_seconds = round(time.perf_counter() - started, 3)
                 trace_path = evidence.pop("trace_dir", None)
+                usage = evidence.pop("usage", None)
                 suffix = f" rep{rep}" if args.reps > 1 else ""
                 print(f"{status.upper()} {case['id']} [{arm}]{suffix}")
                 for line in failures:
@@ -1360,6 +1528,8 @@ def main(argv: list[str] | None = None) -> int:
                         "process": process,
                         "evidence": evidence,
                         "trace": trace_path,
+                        "wall_seconds": wall_seconds,
+                        "usage": usage,
                     }
                 )
                 errors += status == "error"
