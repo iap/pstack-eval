@@ -692,6 +692,8 @@ def _epoch_seconds(value: object) -> float | None:
 
 def _empty_usage() -> dict:
     usage: dict = {name: None for name in (*_USAGE_INT_COLUMNS, *_USAGE_COST_COLUMNS)}
+    for name in _USAGE_COST_COLUMNS:
+        usage[f"{name}_complete"] = None
     usage["session_seconds"] = None
     usage["cost_status"] = ""
     return usage
@@ -703,7 +705,12 @@ def run_usage_evidence(home: Path) -> dict:
     Sums the newest one-shot parent session plus subagent children whose
     ``_delegate_from`` names that parent; unlinked sessions are ignored.
     A column the schema lacks, or a value that is NULL on every attributed
-    row, stays None (unknown), never a fabricated 0. Diagnostics only:
+    row, stays None (unknown), never a fabricated 0. Cost totals carry a
+    ``<column>_complete`` flag: False when any attributed row contributed
+    no numeric value, so the total is a partial sum over measured sessions
+    only and must not be read as a complete run cost. ``cost_status`` is
+    the single status every attributed row reports, ``mixed`` when they
+    disagree, or empty when none reports one. Diagnostics only:
     missing/unreadable records yield the empty usage, never a gate.
     """
     usage = _empty_usage()
@@ -757,6 +764,7 @@ def run_usage_evidence(home: Path) -> dict:
                 for row in attributed
                 if isinstance(row[index[name]], (int, float)) and not isinstance(row[index[name]], bool)
             ]
+            usage[f"{name}_complete"] = len(values) == len(attributed)
             if values:
                 usage[name] = round(sum(values), 6)
         if {"started_at", "ended_at"} <= index.keys():
@@ -769,11 +777,15 @@ def run_usage_evidence(home: Path) -> dict:
             if spans:
                 usage["session_seconds"] = round(sum(spans), 3)
         if "cost_status" in index:
+            statuses = []
             for row in attributed:
                 status = row[index["cost_status"]]
-                if status:
-                    usage["cost_status"] = str(status)
-                    break
+                if status and str(status) not in statuses:
+                    statuses.append(str(status))
+            if len(statuses) == 1:
+                usage["cost_status"] = statuses[0]
+            elif len(statuses) > 1:
+                usage["cost_status"] = "mixed"
     except sqlite3.Error as exc:
         print(f"evals: run-usage evidence unavailable: {exc}", file=sys.stderr)
     return usage
@@ -1249,11 +1261,14 @@ def summarize(records: list[dict], arms: tuple[str, ...]) -> list[dict]:
 
     ``records`` items: case, arm, status, and optionally wall_seconds and a
     usage dict (see run_usage_evidence). A usage total is None when no
-    record in the cell carried a measured value: unknown is not 0.
+    record in the cell carried a measured value: unknown is not 0. A cost
+    total's ``<column>_complete`` flag is True only when every record that
+    carried the flag reported a complete total; None when none carried it.
     """
-    usage_names = (*_USAGE_INT_COLUMNS, *_USAGE_COST_COLUMNS)
+    usage_names = (*_USAGE_INT_COLUMNS, *_USAGE_COST_COLUMNS, "session_seconds")
     rows: dict[str, dict] = {}
     values: dict[tuple[str, str], dict[str, list[float]]] = {}
+    completeness: dict[tuple[str, str], dict[str, list[bool]]] = {}
     for record in records:
         row = rows.setdefault(
             record["case"],
@@ -1264,6 +1279,7 @@ def summarize(records: list[dict], arms: tuple[str, ...]) -> list[dict]:
                     "error": 0,
                     "wall_seconds": None,
                     **{name: None for name in usage_names},
+                    **{f"{name}_complete": None for name in _USAGE_COST_COLUMNS},
                 }
                 for arm in arms
             },
@@ -1281,6 +1297,12 @@ def summarize(records: list[dict], arms: tuple[str, ...]) -> list[dict]:
             value = _usage_value(usage, name)
             if value is not None:
                 collected.setdefault(name, []).append(value)
+        if isinstance(usage, dict):
+            flags = completeness.setdefault((record["case"], record["arm"]), {})
+            for name in _USAGE_COST_COLUMNS:
+                flag = usage.get(f"{name}_complete")
+                if isinstance(flag, bool):
+                    flags.setdefault(name, []).append(flag)
     out = []
     for case_id, row in rows.items():
         for arm, cell in row.items():
@@ -1288,11 +1310,17 @@ def summarize(records: list[dict], arms: tuple[str, ...]) -> list[dict]:
             for name, series in collected.items():
                 if not series:
                     continue
-                cell[name] = round(sum(series), 3) if name == "wall_seconds" else sum(series)
+                if name in ("wall_seconds", "session_seconds"):
+                    cell[name] = round(sum(series), 3)
+                else:
+                    cell[name] = sum(series)
                 if name in _USAGE_INT_COLUMNS:
                     cell[name] = int(round(cell[name]))
                 elif name in _USAGE_COST_COLUMNS:
                     cell[name] = round(cell[name], 6)
+            for name, series in completeness.get((case_id, arm), {}).items():
+                if series:
+                    cell[f"{name}_complete"] = all(series)
         out.append({"case": case_id, **row})
     return out
 
