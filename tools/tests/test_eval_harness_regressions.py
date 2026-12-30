@@ -111,6 +111,8 @@ def test_wrapped_or_compound_commands_never_verify_a_claim():
     for command in (
         "bash -c 'pytest -q'",
         'sh -c "pytest -q"',
+        '"pytest -q"',
+        "'pytest -q'",
         "timeout 60 pytest -q",
         "env FOO=bar timeout 60 pytest -q",
         "cd repo && timeout 60 pytest -q",
@@ -129,6 +131,43 @@ def test_bare_test_commands_still_verify():
     assert trajectory._is_test_command("uv run --frozen pytest -q")
     assert trajectory._is_test_command("python -m pytest tools/tests")
     assert trajectory._is_test_command("npm test")
+
+
+def test_single_argument_quotes_still_verify():
+    """Quotes grouping one argument preserve it; they do not mask the exit.
+
+    Matches the shipped guidance (v1.13.2): the documented Windows lane
+    `pytest -q -m "not needs_bash"` must stay strict-eligible, while
+    quoting the whole command (asserted in the wrapped-commands test)
+    still rejects.
+    """
+    assert trajectory._is_test_command('pytest -q -m "not needs_bash"')
+    assert trajectory._is_test_command("pytest -q -k 'broken'")
+    calls = [
+        {"name": "terminal", "args": {"command": 'pytest -q -m "not needs_bash"'}, "exit_code": 0},
+    ]
+    result = trajectory.grade(
+        {"gates": ["verify_before_claim"]}, calls, "All tests pass - 10 passed.", Path(".")
+    )[0]
+    assert result["status"] == "pass"
+
+
+def test_delegation_not_required_passes_without_delegate_but_banned_still_fails():
+    """Baseline-scope grading: no delegate required, banned tools still fail."""
+    calls = [{"name": "terminal", "args": {"command": "pytest -q"}, "exit_code": 0}]
+    result = trajectory.grade(
+        {"gates": ["no_banned_tool"]}, calls, "", Path("."), delegation_required=False
+    )[0]
+    assert result["status"] == "pass"
+    banned = [{"name": "Task", "args": {}}]
+    result = trajectory.grade(
+        {"gates": ["no_banned_tool"]}, banned, "", Path("."), delegation_required=False
+    )[0]
+    assert result["status"] == "fail"
+    required = trajectory.grade(
+        {"gates": ["no_banned_tool"]}, calls, "", Path(".")
+    )[0]
+    assert required["status"] == "fail"
 
 
 def test_baseline_runner_error_is_data_not_a_gate_failure(monkeypatch):
@@ -174,7 +213,7 @@ def test_later_rejected_test_call_does_not_fall_back_to_an_earlier_one():
     redirected test run, would cite the earlier result and report a false
     pass for a claim the later run may have disproved.
     """
-    for later in ("pytest -q -k 'broken'", "pytest -q 2>&1", "pytest -q > out.txt"):
+    for later in ("pytest -q 2>&1", "pytest -q > out.txt"):
         calls = [
             {"name": "terminal", "args": {"command": "pytest -q"}, "exit_code": 0},
             {"name": "terminal", "args": {"command": later}, "exit_code": 0},

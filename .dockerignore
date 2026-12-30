@@ -1,0 +1,6 @@
+.git
+.venv
+.pytest-tmp
+__pycache__
+*.pyc
+smoke-*.json

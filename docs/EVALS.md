@@ -31,6 +31,36 @@ uv run --frozen python tools/evals/run.py \
    --json-out tools/evals/results/$(date +%Y-%m-%dT%H%M%S)-sweep.json
  ```
 
+### Container (parity) runs
+
+The repo-root `Dockerfile` builds Hermes from source at the same commit
+pstack's `validate-gold` gate pins (`HERMES_PIN`), not the older pip
+release — the pip build's session schema predates the token/cost columns,
+so every `usage` field grades as `null` there. Bump `HERMES_REF` in the
+Dockerfile deliberately, in step with a pstack re-pin.
+
+```sh
+docker build -t pstack-eval-parity .
+docker run -d --name eval-live \
+  -v "$PWD:/eval:ro" -v /path/to/pstack:/pstack:ro \
+  -v /path/to/hermes-home:/hermes-home:ro \
+  pstack-eval-parity sleep infinity
+docker exec -w /eval eval-live python tools/evals/run.py \
+  --model <slug> --arm both --reps 3 --tasks poteto-routing,coding-bugfix-cart-total \
+  --json-out /tmp/sweep.json
+docker cp eval-live:/tmp/sweep.json ./sweep.json
+```
+
+Mounts are read-only: the harness seeds isolated homes and temp projects
+inside the container, and `--json-out` should target container-local
+paths (for example `/tmp/sweep.json`), copied out afterwards.
+
+> [!CAUTION]
+> Never copy a portal `auth.json` into a container. Nous refresh tokens
+> are single-use: a container run that rotates the copied token revokes
+> the host session. Use an API-key provider from the seeded `.env`, or a
+> container-local login.
+
 ### Live-run policy
 
 Live sweeps are manual and must be bounded: pass an explicit `--model`, use
