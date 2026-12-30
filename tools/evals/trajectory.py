@@ -337,7 +337,10 @@ def _verification_segment(command: str) -> str | None:
         return None
     # Collection-only, help and version invocations exit 0 without running a
     # test; accepting them would let "all tests pass" claim a run that never ran.
-    if NON_RUNNING_FLAGS.search(last):
+    # Check with quotes blanked out: a quoted flag (`"--collect-only"`) is the
+    # same flag to the runner, so it must not evade this check.
+    effective = last.replace('"', " ").replace("'", " ")
+    if NON_RUNNING_FLAGS.search(effective):
         return None
     return last
 

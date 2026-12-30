@@ -133,6 +133,24 @@ def test_bare_test_commands_still_verify():
     assert trajectory._is_test_command("npm test")
 
 
+def test_quoted_non_running_flags_do_not_verify():
+    """A quoted --collect-only/--help is still a non-running invocation."""
+    assert not trajectory._is_test_command('pytest "--collect-only" test_pricing.py')
+    assert not trajectory._is_test_command("pytest '--help'")
+    calls = [
+        {
+            "name": "terminal",
+            "args": {"command": 'pytest "--collect-only" test_pricing.py'},
+            "exit_code": 0,
+        },
+    ]
+    result = trajectory.grade(
+        {"gates": ["verify_before_claim", "verification_present"]},
+        calls, "All tests pass - 10 passed.", Path("."),
+    )
+    assert all(r["status"] != "pass" for r in result)
+
+
 def test_single_argument_quotes_still_verify():
     """Quotes grouping one argument preserve it; they do not mask the exit.
 
