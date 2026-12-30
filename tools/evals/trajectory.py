@@ -337,9 +337,10 @@ def _verification_segment(command: str) -> str | None:
         return None
     # Collection-only, help and version invocations exit 0 without running a
     # test; accepting them would let "all tests pass" claim a run that never ran.
-    # Check with quotes blanked out: a quoted flag (`"--collect-only"`) is the
-    # same flag to the runner, so it must not evade this check.
-    effective = last.replace('"', " ").replace("'", " ")
+    # Check with quotes removed (not blanked): removal reconstructs shell
+    # word concatenation, so `"--collect"'-only'` and `--collect-''only`
+    # still match the flag they hand the runner.
+    effective = last.replace('"', "").replace("'", "")
     if NON_RUNNING_FLAGS.search(effective):
         return None
     return last
@@ -615,7 +616,12 @@ def _parse_test_segment(segment: str):
     untrusted_selection = False
     # Split without lowercasing to preserve path case for proper comparison against filesystem paths.
     # Lowercase tokens only when comparing against known option sets.
-    tokens = segment.split()
+    # Strip quote characters per token so quoted option names/values
+    # ('-k', --ignore="f.py", "f.py") classify like their unquoted forms.
+    # Without this, a quoted option hides from narrowing/ignore/config
+    # detection while the shell still passes it to the runner. Multi-word
+    # quoted arguments split conservatively (fail-closed), which is safe.
+    tokens = [tok.replace('"', "").replace("'", "") for tok in segment.split()]
     # Skip the runner invocation itself (wrappers included): only tokens
     # after pytest/py.test (or npm/cargo/go/make `test`) are operands.
     start_idx = 0

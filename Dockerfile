@@ -19,6 +19,10 @@ RUN pip install --no-cache-dir uv pytest pyyaml
 
 WORKDIR /opt/hermes-agent
 RUN uv sync
+# The harness runs under the venv python (PATH puts it first): give it the
+# same pytest/pyyaml as the system python so `python` in the runbook works
+# for seed_home (yaml) and protected-test runs (pytest) alike.
+RUN uv pip install --python /opt/hermes-agent/.venv/bin/python pytest pyyaml
 
 ENV PATH="/opt/hermes-agent/.venv/bin:${PATH}" \
     HERMES_HOME=/hermes-home \

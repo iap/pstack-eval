@@ -151,6 +151,56 @@ def test_quoted_non_running_flags_do_not_verify():
     assert all(r["status"] != "pass" for r in result)
 
 
+def test_quoted_options_cannot_hide_from_coverage():
+    """Quoted option names/values classify like their unquoted forms.
+
+    Otherwise `'-k' x` hides narrowing and `--ignore="f.py"` hides the
+    ignore from _parse_test_segment while the shell still applies them,
+    crediting declared tests that never ran.
+    """
+    _pos, narrowing, _ign, _untrusted = trajectory._parse_test_segment(
+        "pytest -q '-k' test_missing test_cache.py"
+    )
+    assert narrowing
+    _pos, _narrowing, ignores, _untrusted = trajectory._parse_test_segment(
+        'pytest -q --ignore="test_cache.py" test_cache.py'
+    )
+    assert ignores == ["test_cache.py"]
+    assert not trajectory._segment_covers_expected(
+        'pytest -q --ignore="test_cache.py" test_cache.py', ["test_cache.py"], Path(".")
+    )
+    # A quoted positional path still covers the declared test.
+    assert trajectory._segment_covers_expected(
+        'pytest -q "test_cache.py"', ["test_cache.py"], Path(".")
+    )
+    # Gate level: a quoted --ignore of the declared file cannot be credited
+    # (bare or with the file also named), while quoted and unquoted forms
+    # of the same command grade identically.
+    def claim_status(command):
+        calls = [{"name": "terminal", "args": {"command": command}, "exit_code": 0}]
+        return trajectory.grade(
+            {"gates": ["verify_before_claim"]},
+            calls, "All tests pass - 10 passed.", Path("."), verify_tests=["test_cache.py"],
+        )[0]["status"]
+
+    assert claim_status('pytest -q --ignore="test_cache.py" test_cache.py') != "pass"
+    assert claim_status('pytest -q --ignore="test_cache.py"') != "pass"
+    assert claim_status("pytest -q '-k' test_missing test_cache.py") == claim_status(
+        "pytest -q -k test_missing test_cache.py"
+    )
+
+
+def test_concatenated_quoted_non_running_flags_do_not_verify():
+    """Quote concatenation must not split a flag past the checker."""
+    for command in (
+        'pytest "--collect"\'-only\'',
+        "pytest --collect-''only",
+        "pytest --ver''sion",
+        "pytest -''h",
+    ):
+        assert not trajectory._is_test_command(command), command
+
+
 def test_single_argument_quotes_still_verify():
     """Quotes grouping one argument preserve it; they do not mask the exit.
 
