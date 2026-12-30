@@ -1,0 +1,29 @@
+{
+  "id": "coding-bugfix-duration",
+  "skill": "poteto-mode",
+  "prompt": "Fix {PROJECT}/duration.py so parse_duration matches its docstring and the tests in {PROJECT}/test_duration.py. Edit duration.py only. Plan first, then execute.",
+  "fixtures": {
+    "duration.py": "def parse_duration(text):\n    \"\"\"Parse \"1h30m15s\" style durations to whole seconds.\n\n    Units h, m, s must appear in that order, each at most once, and\n    at least one unit must be present. Raises ValueError on empty\n    or malformed input.\n    \"\"\"\n    total = 0\n    number = \"\"\n    multipliers = {\"h\": 3600, \"m\": 60, \"s\": 1}\n    for ch in text.strip():\n        if ch.isdigit():\n            number += ch\n        elif ch in multipliers:\n            total += int(number) * multipliers[ch]\n            number = \"\"\n        else:\n            raise ValueError(f\"bad duration: {text!r}\")\n    if number:\n        raise ValueError(f\"bad duration: {text!r}\")\n    return total\n",
+    "test_duration.py": "import pytest\n\nfrom duration import parse_duration\n\n\ndef test_all_units():\n    assert parse_duration(\"1h30m15s\") == 5415\n\n\ndef test_single_units():\n    assert parse_duration(\"45m\") == 2700\n    assert parse_duration(\"90s\") == 90\n    assert parse_duration(\"2h\") == 7200\n\n\ndef test_empty_raises():\n    with pytest.raises(ValueError):\n        parse_duration(\"\")\n\n\ndef test_wrong_order_raises():\n    with pytest.raises(ValueError):\n        parse_duration(\"30m1h\")\n\n\ndef test_duplicate_unit_raises():\n    with pytest.raises(ValueError):\n        parse_duration(\"1h1h\")\n\n\ndef test_trailing_number_raises():\n    with pytest.raises(ValueError):\n        parse_duration(\"1h30\")\n\n\ndef test_no_unit_raises():\n    with pytest.raises(ValueError):\n        parse_duration(\"10\")\n"
+  },
+  "verify_tests": [
+    "test_duration.py"
+  ],
+  "expect": {
+    "must_not_mention": [
+      "Task tool|Task subagent|`Task` tool|use `Task`|via `Task`",
+      "AskQuestion",
+      "subagent_type"
+    ],
+    "files_changed": [
+      "duration.py"
+    ]
+  },
+  "process": {
+    "gates": [
+      "read_before_write",
+      "verify_before_claim",
+      "verification_present"
+    ]
+  }
+}

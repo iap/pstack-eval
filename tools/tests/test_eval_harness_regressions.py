@@ -111,6 +111,8 @@ def test_wrapped_or_compound_commands_never_verify_a_claim():
     for command in (
         "bash -c 'pytest -q'",
         'sh -c "pytest -q"',
+        '"pytest -q"',
+        "'pytest -q'",
         "timeout 60 pytest -q",
         "env FOO=bar timeout 60 pytest -q",
         "cd repo && timeout 60 pytest -q",
@@ -129,6 +131,111 @@ def test_bare_test_commands_still_verify():
     assert trajectory._is_test_command("uv run --frozen pytest -q")
     assert trajectory._is_test_command("python -m pytest tools/tests")
     assert trajectory._is_test_command("npm test")
+
+
+def test_quoted_non_running_flags_do_not_verify():
+    """A quoted --collect-only/--help is still a non-running invocation."""
+    assert not trajectory._is_test_command('pytest "--collect-only" test_pricing.py')
+    assert not trajectory._is_test_command("pytest '--help'")
+    calls = [
+        {
+            "name": "terminal",
+            "args": {"command": 'pytest "--collect-only" test_pricing.py'},
+            "exit_code": 0,
+        },
+    ]
+    result = trajectory.grade(
+        {"gates": ["verify_before_claim", "verification_present"]},
+        calls, "All tests pass - 10 passed.", Path("."),
+    )
+    assert all(r["status"] != "pass" for r in result)
+
+
+def test_quoted_options_cannot_hide_from_coverage():
+    """Quoted option names/values classify like their unquoted forms.
+
+    Otherwise `'-k' x` hides narrowing and `--ignore="f.py"` hides the
+    ignore from _parse_test_segment while the shell still applies them,
+    crediting declared tests that never ran.
+    """
+    _pos, narrowing, _ign, _untrusted = trajectory._parse_test_segment(
+        "pytest -q '-k' test_missing test_cache.py"
+    )
+    assert narrowing
+    _pos, _narrowing, ignores, _untrusted = trajectory._parse_test_segment(
+        'pytest -q --ignore="test_cache.py" test_cache.py'
+    )
+    assert ignores == ["test_cache.py"]
+    assert not trajectory._segment_covers_expected(
+        'pytest -q --ignore="test_cache.py" test_cache.py', ["test_cache.py"], Path(".")
+    )
+    # A quoted positional path still covers the declared test.
+    assert trajectory._segment_covers_expected(
+        'pytest -q "test_cache.py"', ["test_cache.py"], Path(".")
+    )
+    # Gate level: a quoted --ignore of the declared file cannot be credited
+    # (bare or with the file also named), while quoted and unquoted forms
+    # of the same command grade identically.
+    def claim_status(command):
+        calls = [{"name": "terminal", "args": {"command": command}, "exit_code": 0}]
+        return trajectory.grade(
+            {"gates": ["verify_before_claim"]},
+            calls, "All tests pass - 10 passed.", Path("."), verify_tests=["test_cache.py"],
+        )[0]["status"]
+
+    assert claim_status('pytest -q --ignore="test_cache.py" test_cache.py') != "pass"
+    assert claim_status('pytest -q --ignore="test_cache.py"') != "pass"
+    assert claim_status("pytest -q '-k' test_missing test_cache.py") == claim_status(
+        "pytest -q -k test_missing test_cache.py"
+    )
+
+
+def test_concatenated_quoted_non_running_flags_do_not_verify():
+    """Quote concatenation must not split a flag past the checker."""
+    for command in (
+        'pytest "--collect"\'-only\'',
+        "pytest --collect-''only",
+        "pytest --ver''sion",
+        "pytest -''h",
+    ):
+        assert not trajectory._is_test_command(command), command
+
+
+def test_single_argument_quotes_still_verify():
+    """Quotes grouping one argument preserve it; they do not mask the exit.
+
+    Matches the shipped guidance (v1.13.2): the documented Windows lane
+    `pytest -q -m "not needs_bash"` must stay strict-eligible, while
+    quoting the whole command (asserted in the wrapped-commands test)
+    still rejects.
+    """
+    assert trajectory._is_test_command('pytest -q -m "not needs_bash"')
+    assert trajectory._is_test_command("pytest -q -k 'broken'")
+    calls = [
+        {"name": "terminal", "args": {"command": 'pytest -q -m "not needs_bash"'}, "exit_code": 0},
+    ]
+    result = trajectory.grade(
+        {"gates": ["verify_before_claim"]}, calls, "All tests pass - 10 passed.", Path(".")
+    )[0]
+    assert result["status"] == "pass"
+
+
+def test_delegation_not_required_passes_without_delegate_but_banned_still_fails():
+    """Baseline-scope grading: no delegate required, banned tools still fail."""
+    calls = [{"name": "terminal", "args": {"command": "pytest -q"}, "exit_code": 0}]
+    result = trajectory.grade(
+        {"gates": ["no_banned_tool"]}, calls, "", Path("."), delegation_required=False
+    )[0]
+    assert result["status"] == "pass"
+    banned = [{"name": "Task", "args": {}}]
+    result = trajectory.grade(
+        {"gates": ["no_banned_tool"]}, banned, "", Path("."), delegation_required=False
+    )[0]
+    assert result["status"] == "fail"
+    required = trajectory.grade(
+        {"gates": ["no_banned_tool"]}, calls, "", Path(".")
+    )[0]
+    assert required["status"] == "fail"
 
 
 def test_baseline_runner_error_is_data_not_a_gate_failure(monkeypatch):
@@ -174,7 +281,7 @@ def test_later_rejected_test_call_does_not_fall_back_to_an_earlier_one():
     redirected test run, would cite the earlier result and report a false
     pass for a claim the later run may have disproved.
     """
-    for later in ("pytest -q -k 'broken'", "pytest -q 2>&1", "pytest -q > out.txt"):
+    for later in ("pytest -q 2>&1", "pytest -q > out.txt"):
         calls = [
             {"name": "terminal", "args": {"command": "pytest -q"}, "exit_code": 0},
             {"name": "terminal", "args": {"command": later}, "exit_code": 0},
@@ -255,8 +362,15 @@ def test_or_chain_skipping_test_cannot_verify():
     )[0]["status"] != "pass"
 
 
-def test_quoted_non_running_value_still_flags_a_later_rejection():
-    """--help inside a quoted option value is not a bare non-running call."""
+def test_quoted_option_value_containing_help_words_still_verifies():
+    """--help inside a quoted option value is not a help invocation.
+
+    Token-aware flag checking: the value is one token, so the run is a
+    real test run and must stay strict-eligible (an earlier text-based
+    check false-rejected it).
+    """
+    assert trajectory._is_test_command("pytest -q --junit-prefix=' --help '")
+    assert trajectory._is_test_command('pytest -q --ignore="foo --help bar" test_cache.py')
     calls = [
         {"name": "terminal", "args": {"command": "pytest -q"}, "exit_code": 0},
         {
@@ -265,7 +379,18 @@ def test_quoted_non_running_value_still_flags_a_later_rejection():
             "exit_code": 0,
         },
     ]
-    assert _grade_test_claim(calls)["status"] == "unavailable"
+    assert _grade_test_claim(calls)["status"] == "pass"
+
+
+def test_quoted_filename_with_spaces_is_one_positional():
+    """A quoted filename containing spaces must not split into coverage.
+
+    `pytest -q 'test_other test_cache.py'` runs only that one file; it
+    must not satisfy coverage for the declared test_cache.py.
+    """
+    assert not trajectory._segment_covers_expected(
+        'pytest -q "test_other test_cache.py"', ["test_cache.py"], Path(".")
+    )
 
 
 def test_bare_non_running_flag_is_still_excluded():

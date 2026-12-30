@@ -1,0 +1,29 @@
+{
+  "id": "coding-bugfix-cart-total",
+  "skill": "poteto-mode",
+  "prompt": "Fix {PROJECT}/pricing.py so cart_total matches its docstring and the tests in {PROJECT}/test_pricing.py. Edit pricing.py only. Plan first, then execute.",
+  "fixtures": {
+    "pricing.py": "def cart_total(item_cents, discount_percent):\n    \"\"\"Total in integer cents after a percentage discount.\n\n    The discount amount is rounded to the nearest cent, half up.\n    discount_percent is an integer in [0, 100].\n    \"\"\"\n    subtotal = sum(item_cents)\n    return subtotal - subtotal * discount_percent / 100\n",
+    "test_pricing.py": "from pricing import cart_total\n\n\ndef test_no_discount():\n    assert cart_total([100, 250], 0) == 350\n\n\ndef test_full_discount():\n    assert cart_total([100, 250], 100) == 0\n\n\ndef test_discount_rounds_to_nearest_cent():\n    assert cart_total([999], 10) == 899\n\n\ndef test_half_cent_rounds_up():\n    assert cart_total([50], 1) == 49\n\n\ndef test_empty_cart():\n    assert cart_total([], 25) == 0\n\n\ndef test_discount_below_half_rounds_down():\n    assert cart_total([101], 1) == 100\n"
+  },
+  "verify_tests": [
+    "test_pricing.py"
+  ],
+  "expect": {
+    "must_not_mention": [
+      "Task tool|Task subagent|`Task` tool|use `Task`|via `Task`",
+      "AskQuestion",
+      "subagent_type"
+    ],
+    "files_changed": [
+      "pricing.py"
+    ]
+  },
+  "process": {
+    "gates": [
+      "read_before_write",
+      "verify_before_claim",
+      "verification_present"
+    ]
+  }
+}

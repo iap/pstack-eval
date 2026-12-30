@@ -1193,6 +1193,9 @@ def run_case(
                     case["process"], calls, proc.stdout, project, all_calls,
                     delegation_available=arm != OFFLINE_ARM,
                     verify_tests=case.get("verify_tests") or None,
+                    # Baseline must not fail for lacking the skill's own
+                    # delegation step; banned tools still fail in every arm.
+                    delegation_required=arm == "skill",
                 )
             except Exception as exc:
                 return "error", [f"grade error: {exc}"], []
