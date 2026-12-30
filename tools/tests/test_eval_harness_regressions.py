@@ -362,8 +362,15 @@ def test_or_chain_skipping_test_cannot_verify():
     )[0]["status"] != "pass"
 
 
-def test_quoted_non_running_value_still_flags_a_later_rejection():
-    """--help inside a quoted option value is not a bare non-running call."""
+def test_quoted_option_value_containing_help_words_still_verifies():
+    """--help inside a quoted option value is not a help invocation.
+
+    Token-aware flag checking: the value is one token, so the run is a
+    real test run and must stay strict-eligible (an earlier text-based
+    check false-rejected it).
+    """
+    assert trajectory._is_test_command("pytest -q --junit-prefix=' --help '")
+    assert trajectory._is_test_command('pytest -q --ignore="foo --help bar" test_cache.py')
     calls = [
         {"name": "terminal", "args": {"command": "pytest -q"}, "exit_code": 0},
         {
@@ -372,7 +379,18 @@ def test_quoted_non_running_value_still_flags_a_later_rejection():
             "exit_code": 0,
         },
     ]
-    assert _grade_test_claim(calls)["status"] == "unavailable"
+    assert _grade_test_claim(calls)["status"] == "pass"
+
+
+def test_quoted_filename_with_spaces_is_one_positional():
+    """A quoted filename containing spaces must not split into coverage.
+
+    `pytest -q 'test_other test_cache.py'` runs only that one file; it
+    must not satisfy coverage for the declared test_cache.py.
+    """
+    assert not trajectory._segment_covers_expected(
+        'pytest -q "test_other test_cache.py"', ["test_cache.py"], Path(".")
+    )
 
 
 def test_bare_non_running_flag_is_still_excluded():

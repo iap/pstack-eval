@@ -305,6 +305,43 @@ def load_all_tool_calls(db_path: Path) -> ToolCalls | None:
     return _parse_message_rows(rows)
 
 
+def _shell_tokens(text: str) -> list[str]:
+    """Split on whitespace outside quotes, dropping the quote characters.
+
+    Quote concatenation reconstructs (`"--collect"'-only'` becomes one
+    token `--collect-only`), quoted spaces stay inside one token, and
+    backslashes are preserved literally (Windows paths in synthetic
+    commands are data, not escapes). Raises ValueError on unbalanced
+    quotes so callers fail closed.
+    """
+    tokens: list[str] = []
+    current: list[str] = []
+    quote: str | None = None
+    started = False
+    for ch in text:
+        if quote is not None:
+            if ch == quote:
+                quote = None
+            else:
+                current.append(ch)
+        elif ch in ("'", '"'):
+            quote = ch
+            started = True
+        elif ch.isspace():
+            if started:
+                tokens.append("".join(current))
+                current = []
+                started = False
+        else:
+            current.append(ch)
+            started = True
+    if quote is not None:
+        raise ValueError("unbalanced quotes")
+    if started:
+        tokens.append("".join(current))
+    return tokens
+
+
 def _verification_segment(command: str) -> str | None:
     """The last shell segment when it is a test run, else None.
 
@@ -337,11 +374,16 @@ def _verification_segment(command: str) -> str | None:
         return None
     # Collection-only, help and version invocations exit 0 without running a
     # test; accepting them would let "all tests pass" claim a run that never ran.
-    # Check with quotes removed (not blanked): removal reconstructs shell
-    # word concatenation, so `"--collect"'-only'` and `--collect-''only`
-    # still match the flag they hand the runner.
-    effective = last.replace('"', "").replace("'", "")
-    if NON_RUNNING_FLAGS.search(effective):
+    # Tokenize quote-aware so quoted flags (`"--collect-only"`,
+    # `"--collect"'-only'`, `--collect-''only`) reconstruct to the token the
+    # runner receives, while flag-like text inside a quoted option value
+    # (`--ignore="foo --help bar"`) stays one token and does not match.
+    try:
+        tokens = _shell_tokens(last)
+    except ValueError:
+        return None
+    non_running = {"--collect-only", "--co", "--help", "-h", "--version", "-V"}
+    if any(tok.split("=", 1)[0] in non_running for tok in tokens):
         return None
     return last
 
@@ -616,12 +658,14 @@ def _parse_test_segment(segment: str):
     untrusted_selection = False
     # Split without lowercasing to preserve path case for proper comparison against filesystem paths.
     # Lowercase tokens only when comparing against known option sets.
-    # Strip quote characters per token so quoted option names/values
-    # ('-k', --ignore="f.py", "f.py") classify like their unquoted forms.
-    # Without this, a quoted option hides from narrowing/ignore/config
-    # detection while the shell still passes it to the runner. Multi-word
-    # quoted arguments split conservatively (fail-closed), which is safe.
-    tokens = [tok.replace('"', "").replace("'", "") for tok in segment.split()]
+    # Tokenize quote-aware so quoted boundaries are respected: '-k'
+    # classifies as -k, --ignore="f.py" carries value f.py, and a quoted
+    # filename with spaces stays ONE positional (splitting it would credit
+    # a declared test that never ran). Unbalanced quotes fail closed.
+    try:
+        tokens = _shell_tokens(segment)
+    except ValueError:
+        return [], False, [], True
     # Skip the runner invocation itself (wrappers included): only tokens
     # after pytest/py.test (or npm/cargo/go/make `test`) are operands.
     start_idx = 0
